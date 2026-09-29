@@ -64,7 +64,9 @@ from typing import Annotated, Any, Literal, Union, get_args, get_origin
 
 from langchain_core.tools import StructuredTool
 from mcp.types import CallToolResult
-from pydantic import Field, create_model
+from pydantic import BaseModel, Field, create_model
+
+from artemis.mcp.gestures import GestureInput, validate_phases
 
 from artemis.core.tool_declaration import ToolDeclaration
 from artemis.mcp.action_types import ActionResult
@@ -84,6 +86,33 @@ __all__ = [
     "tool_declaration",
     "wire_dialects",
 ]
+
+
+GESTURE_DESCRIPTION = (
+    "[ACTION] Execute a continuous single- or multi-finger touch gesture. "
+    "Use for three-finger swipes, pinch/zoom, or long-hold then drag with an edge dwell. "
+    "For simple edge dragging, prefer phases containing exactly one object: "
+    "{kind:'drag_to_edge', start:[x,y], direction:'left'|'right'|'up'|'down', "
+    "duration_ms:800, release_delay_ms:0}. APK computes the edge and a slight Bezier curve. "
+    "Optional hold_ms overrides device long-press timeout + 150ms. "
+    "release_delay_ms=0 lifts immediately after movement; a positive value holds the endpoint "
+    "with the finger DOWN for that many milliseconds before lifting (max 5000). "
+    "duration_ms controls movement only. This mode cannot be mixed with explicit phases. "
+    "Coordinates are integers in 0-1000 screen space. Each phase has duration_ms "
+    "(1-5000) and pointers with stable id (0-9) and path [[x,y],...]. "
+    "All pointers in a phase move simultaneously. A one-point path holds still. "
+    "For a native cubic Bezier curve, give path [start,end] and optional "
+    "control_points [[c1x,c1y],[c2x,c2y]]; Android builds the curve, no sampled points needed. "
+    "Omit control_points for holds and polylines. Choose endpoints/control points from the current screen. "
+    "Keep the same IDs across phases; each path starts at that finger's previous "
+    "endpoint. Fingers stay DOWN between phases and lift only after the final phase. "
+    "For dragging: hold at the icon, move to the edge, hold there, then move/release. "
+    "For three-finger swiping: provide three separate parallel paths in one phase. "
+    "At most 10 pointers, 32 phases, 128 points per path, 30000ms total. "
+    "Requires a compatible Accessibility Helper; no fallback to sequential swipes. "
+    "Completion means input was delivered, NOT that a screenshot or other goal occurred. "
+    "Observe and verify the result afterward."
+)
 
 
 # --- Spec structure ------------------------------------------------------------------
@@ -204,6 +233,10 @@ async def _wire_input_text(actuator: Any, a: dict[str, Any]) -> ActionResult:
     target = a["target"]
     norm = (int(target[0]), int(target[1])) if target else None
     return await actuator.input_text(a["text"], norm, clear_exist=a["clear_exist"])
+
+
+async def _wire_perform_gesture(actuator: Any, a: dict[str, Any]) -> ActionResult:
+    return await actuator.perform_gesture(validate_phases(a["phases"]))
 
 
 async def _wire_swipe(actuator: Any, a: dict[str, Any]) -> ActionResult:
@@ -464,6 +497,23 @@ _SPECS: tuple[ActionSpec, ...] = (
         ),
     ),
     ActionSpec(
+        name="perform_gesture",
+        operator=OperatorDialect(
+            description=GESTURE_DESCRIPTION
+            + " target_description states the intended surface/objects and gesture purpose, not a claimed observation.",
+            params=(
+                ParamSpec("phases", list[GestureInput], "Explicit continuous phases or a single native drag_to_edge object."),
+                ParamSpec("target_description", str, "Target surface/objects and gesture purpose."),
+            ),
+        ),
+        wire=WireDialect(
+            description=GESTURE_DESCRIPTION,
+            params=(ParamSpec("phases", list[GestureInput]),),
+            bind=_wire_perform_gesture,
+        ),
+        differences="target_description is recorded by the agent and is not sent to the helper.",
+    ),
+    ActionSpec(
         name="swipe",
         operator=OperatorDialect(
             description=(
@@ -686,6 +736,7 @@ OPERATOR_SHELL_ORDER: tuple[str, ...] = (
     "click",
     "input_text",
     "swipe",
+    "perform_gesture",
     "press_key",
     "manage_app",
     "wait_for_delay",
@@ -765,6 +816,20 @@ def _json_schema(annotation: Any) -> dict[str, Any]:
     ``required`` flag says so); they never appear in the projected schema, so
     the declaration carries no ``null`` alternatives or ``default`` noise.
     """
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        schema = annotation.model_json_schema()
+        definitions = schema.get("$defs", {})
+
+        def inline(value):
+            if isinstance(value, list):
+                return [inline(v) for v in value]
+            if not isinstance(value, dict):
+                return value
+            if "$ref" in value:
+                return inline(definitions[value["$ref"].split("/")[-1]])
+            return {k: inline(v) for k, v in value.items() if k not in ("$defs", "title")}
+
+        return inline(schema)
     origin = get_origin(annotation)
     if origin in (Union, types.UnionType):
         members = [a for a in get_args(annotation) if a is not type(None)]

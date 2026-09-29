@@ -23,6 +23,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class GestureController {
 
+    static final AtomicBoolean INPUT_BUSY = new AtomicBoolean(false);
+
     private static final String TAG = "ArtemisGestureCtrl";
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
 
@@ -66,6 +68,47 @@ public final class GestureController {
         GestureDescription gesture = new GestureDescription.Builder().addStroke(stroke).build();
         return dispatchSynchronous(service, gesture, timeoutMs + safeDuration);
     }
+
+
+    // 每个 Path 表示一根手指的运动轨迹。
+    // 必须从工作线程调用，因为 dispatchSynchronous 会等待主线程回调。
+    public static boolean multiTouch(
+            AccessibilityService service,
+            Path[] paths,
+            long durationMs,
+            long callbackTimeoutMs
+    ) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            throw new IllegalStateException("Must run on a worker thread");
+        }
+        if (service == null || paths == null
+                || paths.length < 1
+                || paths.length > GestureDescription.getMaxStrokeCount()) {
+            throw new IllegalArgumentException("Invalid pointer count");
+        }
+        if (durationMs <= 0
+                || durationMs > GestureDescription.getMaxGestureDuration()
+                || callbackTimeoutMs <= 0) {
+            throw new IllegalArgumentException("Invalid gesture duration");
+        }
+
+        GestureDescription.Builder builder = new GestureDescription.Builder();
+
+        for (Path path : paths) {
+            // startTime 都是 0：所有触点在同一个手势中同步开始。
+            // StrokeDescription 会校验路径。
+            builder.addStroke(new GestureDescription.StrokeDescription(
+                    path, 0L, durationMs
+            ));
+        }
+
+        return dispatchSynchronous(
+                service,
+                builder.build(),
+                Math.addExact(durationMs, callbackTimeoutMs)
+        );
+    }
+
 
     public static boolean setText(AccessibilityService service, String text) {
         return setText(service, text, false);
@@ -162,27 +205,52 @@ public final class GestureController {
             final GestureDescription gesture,
             long timeoutMs
     ) {
+        if (Looper.myLooper() == Looper.getMainLooper())
+            throw new IllegalStateException("Must run on a worker thread");
+        if (!INPUT_BUSY.compareAndSet(false, true)) return false;
+        // Only the terminal callback releases the lock; timeout does not prove input stopped.
+        return dispatchSynchronousOwned(service, gesture, timeoutMs);
+    }
+
+    private static boolean dispatchSynchronousOwned(
+            final AccessibilityService service,
+            final GestureDescription gesture,
+            long timeoutMs
+    ) {
         final CountDownLatch latch = new CountDownLatch(1);
         final AtomicBoolean result = new AtomicBoolean(false);
+        final AtomicBoolean expired = new AtomicBoolean(false);
 
         MAIN_HANDLER.post(new Runnable() {
             @Override
             public void run() {
+                if (expired.get()) {
+                    INPUT_BUSY.set(false);
+                    latch.countDown();
+                    return;
+                }
                 try {
-                    service.dispatchGesture(gesture, new AccessibilityService.GestureResultCallback() {
+                    boolean accepted = service.dispatchGesture(gesture, new AccessibilityService.GestureResultCallback() {
                         @Override
                         public void onCompleted(GestureDescription gestureDescription) {
+                            INPUT_BUSY.set(false);
                             result.set(true);
                             latch.countDown();
                         }
 
                         @Override
                         public void onCancelled(GestureDescription gestureDescription) {
+                            INPUT_BUSY.set(false);
                             result.set(false);
                             latch.countDown();
                         }
                     }, null);
+                    if (!accepted) {
+                        INPUT_BUSY.set(false);
+                        latch.countDown();
+                    }
                 } catch (Throwable t) {
+                    INPUT_BUSY.set(false);
                     Log.w(TAG, "dispatchGesture threw exception", t);
                     result.set(false);
                     latch.countDown();
@@ -191,8 +259,12 @@ public final class GestureController {
         });
 
         try {
-            return latch.await(timeoutMs, TimeUnit.MILLISECONDS) && result.get();
+            boolean finished = latch.await(timeoutMs, TimeUnit.MILLISECONDS);
+            if (!finished) expired.set(true);
+            return finished && result.get();
         } catch (InterruptedException e) {
+            expired.set(true);
+            Thread.currentThread().interrupt();
             return false;
         }
     }

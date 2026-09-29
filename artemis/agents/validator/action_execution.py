@@ -95,4 +95,7 @@ async def exec_action(
     except Exception as e:
         return False, f"MCP call failed: {e}"
 
+    # Preserve the executor's actual receipt in history. The Operator's earlier
+    # "Action Recorded" shell response is only an intent, not device evidence.
+    action_item["executor_result"] = {"ok": res.ok, "code": res.code.value, "message": res.message}
     return (True, "") if res.ok else (False, res.message)

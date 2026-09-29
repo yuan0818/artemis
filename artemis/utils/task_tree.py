@@ -138,6 +138,18 @@ def format_action_clean(action_obj) -> str:
         dragged = _target_label(action_obj, fallback="")
         dragged_str = f" {dragged}" if dragged else ""
         return f"Swiped{dragged_str} from {start_coords} to {end_coords}{duration_str}"
+    elif act_type == "perform_gesture":
+        phases = action_obj.get("phases") or []
+        if phases and phases[0].get("kind") == "drag_to_edge":
+            drag = phases[0]
+            return (f"Dragged from {drag.get('start')} toward {drag.get('direction')} edge: "
+                    f"hold={drag.get('hold_ms', 'device default')}ms, "
+                    f"move={drag.get('duration_ms', 800)}ms, "
+                    f"endpoint hold={drag.get('release_delay_ms', 0)}ms then lift")
+        fingers = len(phases[0].get("pointers", [])) if phases else 0
+        duration = sum(p.get("duration_ms", 0) for p in phases)
+        target = _target_label(action_obj, fallback="screen")
+        return f"Performed {fingers}-pointer gesture on {target} in {len(phases)} phases over {duration}ms"
     elif act_type == "press_key":
         return f"Pressed key '{keycode}'"
     elif act_type == "launch_app":
@@ -231,6 +243,7 @@ _INTENT_PREFIXES: tuple[tuple[str, str], ...] = (
     ("Tapped ", "tap "),
     ("Inputted ", "type "),
     ("Swiped ", "swipe "),
+    ("Performed ", "perform "),
     ("Pressed key ", "press key "),
     ("Launched app ", "launch app "),
     ("Stopped app ", "stop app "),
@@ -331,7 +344,13 @@ def format_result_clean(result_obj) -> str | None:
         return _error_line(error)
     if status in ("failed", "error"):
         return "Error"
-    return None
+    receipts = [
+        item.get("executor_result", {}).get("message")
+        for item in result_obj.get("execution", [])
+        if isinstance(item, dict)
+    ]
+    receipts = [message for message in receipts if isinstance(message, str) and message]
+    return "Executor receipt: " + "; ".join(receipts) if receipts else None
 
 
 def _error_line(error: str) -> str:
@@ -410,6 +429,7 @@ def format_tool_call_clean(
         "click_sequence",
         "tap_sequence",
         "swipe",
+        "perform_gesture",
         "input_text",
         "focus_and_input_text",
         "press_key",
@@ -447,6 +467,7 @@ def format_tool_call_clean(
                 args.get("text") or args.get("target_text") or args.get("target_text_or_desc")
             ),
             "target_description": args.get("target_description"),
+            "phases": args.get("phases"),
             "target_descriptions": args.get("target_descriptions"),
             "text": args.get("text"),
             "clear_exist": (args.get("clear_exist") or args.get("clear_before_input")),
@@ -819,6 +840,7 @@ def _render_step_detailed(
         ACTION_TOOLS = {
             "click",
             "swipe",
+            "perform_gesture",
             "input_text",
             "press_key",
             "long_press",

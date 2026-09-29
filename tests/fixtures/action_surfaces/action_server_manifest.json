@@ -1439,5 +1439,269 @@
       "type": "object"
     },
     "outputSchema": null
+  },
+  "perform_gesture": {
+    "description": "[ACTION] Execute a continuous single- or multi-finger touch gesture. Use for three-finger swipes, pinch/zoom, or long-hold then drag with an edge dwell. For simple edge dragging, prefer phases containing exactly one object: {kind:'drag_to_edge', start:[x,y], direction:'left'|'right'|'up'|'down', duration_ms:800, release_delay_ms:0}. APK computes the edge and a slight Bezier curve. Optional hold_ms overrides device long-press timeout + 150ms. release_delay_ms=0 lifts immediately after movement; a positive value holds the endpoint with the finger DOWN for that many milliseconds before lifting (max 5000). duration_ms controls movement only. This mode cannot be mixed with explicit phases. Coordinates are integers in 0-1000 screen space. Each phase has duration_ms (1-5000) and pointers with stable id (0-9) and path [[x,y],...]. All pointers in a phase move simultaneously. A one-point path holds still. For a native cubic Bezier curve, give path [start,end] and optional control_points [[c1x,c1y],[c2x,c2y]]; Android builds the curve, no sampled points needed. Omit control_points for holds and polylines. Choose endpoints/control points from the current screen. Keep the same IDs across phases; each path starts at that finger's previous endpoint. Fingers stay DOWN between phases and lift only after the final phase. For dragging: hold at the icon, move to the edge, hold there, then move/release. For three-finger swiping: provide three separate parallel paths in one phase. At most 10 pointers, 32 phases, 128 points per path, 30000ms total. Requires a compatible Accessibility Helper; no fallback to sequential swipes. Completion means input was delivered, NOT that a screenshot or other goal occurred. Observe and verify the result afterward.",
+    "inputSchema": {
+      "$defs": {
+        "EdgeDrag": {
+          "additionalProperties": false,
+          "description": "One native hold/curve/release transaction, expanded only inside the APK.",
+          "properties": {
+            "kind": {
+              "const": "drag_to_edge",
+              "title": "Kind",
+              "type": "string"
+            },
+            "start": {
+              "items": {
+                "maximum": 1000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "title": "Start",
+              "type": "array"
+            },
+            "direction": {
+              "enum": [
+                "left",
+                "right",
+                "up",
+                "down"
+              ],
+              "title": "Direction",
+              "type": "string"
+            },
+            "duration_ms": {
+              "default": 800,
+              "maximum": 5000,
+              "minimum": 1,
+              "title": "Duration Ms",
+              "type": "integer"
+            },
+            "hold_ms": {
+              "anyOf": [
+                {
+                  "maximum": 5000,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Omit to use the device long-press timeout plus 150ms.",
+              "title": "Hold Ms"
+            },
+            "release_delay_ms": {
+              "default": 0,
+              "description": "Keep the same finger down at the endpoint for this long, then lift. Zero lifts immediately after moving; independent of movement duration.",
+              "maximum": 5000,
+              "minimum": 0,
+              "title": "Release Delay Ms",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "start",
+            "direction"
+          ],
+          "title": "EdgeDrag",
+          "type": "object"
+        },
+        "GesturePhase": {
+          "additionalProperties": false,
+          "properties": {
+            "duration_ms": {
+              "maximum": 5000,
+              "minimum": 1,
+              "title": "Duration Ms",
+              "type": "integer"
+            },
+            "pointers": {
+              "items": {
+                "$ref": "#/$defs/GesturePointer"
+              },
+              "maxItems": 10,
+              "minItems": 1,
+              "title": "Pointers",
+              "type": "array"
+            }
+          },
+          "required": [
+            "duration_ms",
+            "pointers"
+          ],
+          "title": "GesturePhase",
+          "type": "object"
+        },
+        "GesturePointer": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "maximum": 9,
+              "minimum": 0,
+              "title": "Id",
+              "type": "integer"
+            },
+            "path": {
+              "items": {
+                "items": {
+                  "maximum": 1000,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "maxItems": 128,
+              "minItems": 1,
+              "title": "Path",
+              "type": "array"
+            },
+            "control_points": {
+              "anyOf": [
+                {
+                  "items": {
+                    "items": {
+                      "maximum": 1000,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "type": "array"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Two cubic Bezier control points. When supplied, path must contain only start and end; Android builds the curve natively.",
+              "title": "Control Points"
+            }
+          },
+          "required": [
+            "id",
+            "path"
+          ],
+          "title": "GesturePointer",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "phases": {
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/GesturePhase"
+              },
+              {
+                "$ref": "#/$defs/EdgeDrag"
+              }
+            ]
+          },
+          "title": "Phases",
+          "type": "array"
+        }
+      },
+      "required": [
+        "phases"
+      ],
+      "title": "perform_gestureArguments",
+      "type": "object"
+    },
+    "outputSchema": {
+      "$defs": {
+        "ActionCode": {
+          "description": "Machine-readable outcome classification for a device action.",
+          "enum": [
+            "OK",
+            "INVALID_ARGS",
+            "TARGET_NOT_FOUND",
+            "DEVICE_ERROR",
+            "PACKAGE_NOT_FOUND",
+            "TIMEOUT",
+            "UNSUPPORTED"
+          ],
+          "title": "ActionCode",
+          "type": "string"
+        }
+      },
+      "description": "Outcome of one device action, independent of any transport or agent.",
+      "properties": {
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "code": {
+          "$ref": "#/$defs/ActionCode"
+        },
+        "action": {
+          "title": "Action",
+          "type": "string"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "detail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Detail"
+        },
+        "normalized_coordinates": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Normalized Coordinates"
+        },
+        "duration_ms": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Duration Ms"
+        }
+      },
+      "required": [
+        "ok",
+        "code",
+        "action",
+        "message"
+      ],
+      "title": "ActionResult",
+      "type": "object"
+    }
   }
 }
